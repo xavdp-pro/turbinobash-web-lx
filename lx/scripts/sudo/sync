@@ -1,0 +1,15 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+
+container=$1
+
+if [ -n "$container" ]; then
+	lx_sync_container "$container"
+else
+	lx_sync_container
+fi
+
+echoc -g2 "done — host view: $d_lxcs/<container>/<app>/"
+
+return 0

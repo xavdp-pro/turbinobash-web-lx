@@ -1,0 +1,17 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+#C# All $(lx_app_list)
+#H# Create /apps/<app>/{app/webroot,etc,log,...} inside container rootfs
+
+container=$1
+app_name=$2
+rootfs
+
+[ -n "$container" ] || stop_err "usage: tb lx sudo/init <container> <app_name>"
+[ -n "$app_name" ] || stop_err "usage: tb lx sudo/init <container> <app_name>"
+
+rootfs=$(lx_container_rootfs "$container") || stop_err "container not found: $container"
+lx_init_container_layout "$app_name" "$rootfs"
+
+return 0

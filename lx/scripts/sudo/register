@@ -1,0 +1,17 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+#C# All $(lx_app_list)
+#H# Register container|app in $d_lx_layouts and create /lxcs symlink
+
+container=$1
+app_name=$2
+desc=${3:-}
+
+[ -n "$container" ] || stop_err "usage: tb lx sudo/register <container> <app_name> [description]"
+[ -n "$app_name" ] || stop_err "usage: tb lx sudo/register <container> <app_name> [description]"
+
+lx_add_layout_entry "$container" "$app_name" "$desc"
+lx_create_host_link "$container" "$app_name"
+
+return 0

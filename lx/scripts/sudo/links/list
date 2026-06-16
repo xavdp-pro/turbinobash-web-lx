@@ -1,0 +1,5 @@
+#!/bin/bash
+
+lx_links_list
+
+return 0

@@ -1,0 +1,10 @@
+#!/bin/bash
+
+d_lxcs=/lxcs
+d_lx_layouts=/conf/lx-layouts.conf
+d_lxd_pool=${LXC_STORAGE_POOL:-default}
+d_lxd_rootfs=/var/lib/lxd/storage-pools/${d_lxd_pool}/containers
+d_lxd_image=local:debian13
+d_lxd_profiles="default shared-hostfs"
+
+return 0

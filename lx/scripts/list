@@ -1,0 +1,7 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+
+lxc list 2>/dev/null || lx_container_list
+
+return 0

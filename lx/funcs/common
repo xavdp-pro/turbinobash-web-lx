@@ -1,0 +1,215 @@
+#!/bin/bash
+
+function lx_container_list
+{
+	if command -v lxc >/dev/null 2>&1; then
+		lxc list -c n --format csv 2>/dev/null | grep -v '^$' || true
+	else
+		find "$d_lxd_rootfs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null \
+			| xargs -I{} basename {} || true
+	fi
+
+	return 0
+}
+
+function lx_app_list
+{
+	[ -f "$d_lx_layouts" ] || return 0
+
+	while IFS='|' read -r container app_name _rest; do
+		[[ "$container" =~ ^#|^$ ]] && continue
+		[[ -n "$container" && -n "$app_name" ]] || continue
+		echo "$app_name"
+	done < "$d_lx_layouts"
+
+	return 0
+}
+
+function lx_container_rootfs
+{
+	local name="$1"
+	local path="${d_lxd_rootfs}/${name}/rootfs"
+
+	[ -d "$path" ] || return 1
+	echo "$path"
+
+	return 0
+}
+
+function lx_container_app_dir
+{
+	echo "/apps/$1"
+	return 0
+}
+
+function lx_container_app_source
+{
+	echo "/apps/$1/app"
+	return 0
+}
+
+function lx_ensure_layouts_file
+{
+	mkdir -p /conf "$(dirname "$d_lx_layouts")" 2>/dev/null || true
+
+	if [ ! -f "$d_lx_layouts" ]; then
+		cat >"$d_lx_layouts" <<'EOF'
+# LXC app registry — container|app_name|description
+# Host: /lxcs/<container>/<app> -> container /apps/<app>/app
+EOF
+	fi
+
+	return 0
+}
+
+function lx_init_container_layout
+{
+	local app_name="$1"
+	local rootfs="$2"
+	local app_base app_source
+
+	app_base=$(lx_container_app_dir "$app_name")
+	app_source=$(lx_container_app_source "$app_name")
+
+	mkdir -p "${rootfs}${app_source}/webroot"
+	mkdir -p "${rootfs}${app_base}"/{etc,log,tmp,sav,nosav}
+
+	echoc -g2 "layout ${app_base}/{app/webroot,etc,log,tmp,sav,nosav}"
+
+	return 0
+}
+
+function lx_add_layout_entry
+{
+	local container="$1"
+	local app_name="$2"
+	local desc="${3:-}"
+
+	lx_ensure_layouts_file
+
+	if grep -qE "^${container}\|${app_name}\|" "$d_lx_layouts" 2>/dev/null; then
+		stop_err "entry already exists: ${container}|${app_name}"
+	fi
+
+	printf '%s|%s|%s\n' "$container" "$app_name" "$desc" >>"$d_lx_layouts"
+
+	return 0
+}
+
+function lx_create_host_link
+{
+	local container="$1"
+	local app_name="$2"
+	local rootfs target host_dir host_link current
+
+	rootfs=$(lx_container_rootfs "$container") || stop_err "container not found on host: $container"
+	target="${rootfs}$(lx_container_app_source "$app_name")"
+
+	lx_init_container_layout "$app_name" "$rootfs"
+	mkdir -p "$target/webroot"
+
+	host_dir="${d_lxcs}/${container}"
+	host_link="${host_dir}/${app_name}"
+	mkdir -p "$host_dir"
+
+	if [ -L "$host_link" ]; then
+		current=$(readlink -f "$host_link" 2>/dev/null || readlink "$host_link")
+		if [ "$current" = "$target" ]; then
+			return 0
+		fi
+		rm -f "$host_link"
+	elif [ -e "$host_link" ]; then
+		stop_err "$host_link exists and is not a symlink"
+	fi
+
+	ln -s "$target" "$host_link"
+	echoc -g2 "  ${host_link} -> ${target}"
+
+	return 0
+}
+
+function lx_sync_container
+{
+	local only="${1:-}"
+	local container app_name desc
+
+	lx_ensure_layouts_file
+	mkdir -p "$d_lxcs"
+
+	while IFS= read -r line || [ -n "$line" ]; do
+		line="${line%%#*}"
+		line="${line#"${line%%[![:space:]]*}"}"
+		line="${line%"${line##*[![:space:]]}"}"
+		[ -n "$line" ] || continue
+		IFS='|' read -r container app_name desc <<<"$line"
+		[ -n "$container" ] && [ -n "$app_name" ] || continue
+		[ -z "$only" ] || [ "$container" = "$only" ] || continue
+		lx_create_host_link "$container" "$app_name"
+	done < "$d_lx_layouts"
+
+	return 0
+}
+
+function lx_links_list
+{
+	local found=0 line
+
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		echo "$line"
+		found=1
+	done < <(find "$d_lxcs" -mindepth 2 -maxdepth 2 -type l \
+		-printf '%P -> %l\n' 2>/dev/null | sort)
+
+	[ "$found" = 1 ] || echoc -y1 "no links under $d_lxcs yet"
+
+	return 0
+}
+
+function lx_container_exists
+{
+	lxc info "$1" &>/dev/null
+}
+
+function lx_container_create_api
+{
+	local name="$1"
+	local fingerprint
+
+	command -v lxc >/dev/null || stop_err "lxc command not found"
+	command -v curl >/dev/null || stop_err "curl required for LXD API create"
+
+	if lx_container_exists "$name"; then
+		echoc -y1 "container '$name' already exists"
+		return 0
+	fi
+
+	fingerprint=$(lxc image list local: -c f --format csv 2>/dev/null | head -1)
+	[ -n "$fingerprint" ] || stop_err "no local image (run: lxc image copy images:debian/13 local: --alias debian13)"
+
+	echoc -g2 "creating container '$name' via LXD API..."
+
+	curl --unix-socket /var/lib/lxd/unix.socket -sf -X POST \
+		-H "Content-Type: application/json" \
+		-d "{\"name\":\"${name}\",\"profiles\":[\"default\",\"shared-hostfs\"],\"source\":{\"type\":\"image\",\"fingerprint\":\"${fingerprint}\"}}" \
+		http://localhost/1.0/instances >/dev/null \
+		|| stop_err "LXD API create failed for $name"
+
+	lxc start "$name" 2>/dev/null || true
+	echoc -g2 "container '$name' created and started"
+
+	return 0
+}
+
+function lx_container_start
+{
+	local name="$1"
+
+	lx_container_exists "$name" || stop_err "container '$name' not found"
+	lxc start "$name" 2>/dev/null || true
+	lxc list "$name"
+
+	return 0
+}
+
+return 0

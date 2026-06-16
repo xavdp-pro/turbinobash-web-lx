@@ -1,0 +1,35 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+#C# All $(lx_app_list)
+#C--# --nocontainer
+#H# Create container (if missing), init /apps layout, register, sync /lxcs link
+
+container=$1
+app_name=$2
+
+tb_getopt lx nocontainer=off - $@
+
+[ -n "$container" ] || stop_err "usage: tb lx sudo/create <container> <app_name> [--nocontainer]"
+[ -n "$app_name" ] || stop_err "usage: tb lx sudo/create <container> <app_name> [--nocontainer]"
+
+if [ "$nocontainer" != "on" ]; then
+	if ! lx_container_exists "$container"; then
+		lx_container_create_api "$container"
+	else
+		lx_container_start "$container"
+	fi
+fi
+
+lx_ensure_layouts_file
+if ! grep -qE "^${container}\|${app_name}\|" "$d_lx_layouts" 2>/dev/null; then
+	lx_add_layout_entry "$container" "$app_name"
+fi
+lx_create_host_link "$container" "$app_name"
+
+echoc -g2 "LXC app ready:"
+echoc -g2 "  container : $container"
+echoc -g2 "  host path : $d_lxcs/$container/$app_name/"
+echoc -g2 "  in LXC    : /apps/$app_name/app/webroot/"
+
+return 0

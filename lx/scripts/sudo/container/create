@@ -1,0 +1,7 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+
+lx_container_create_api "$1"
+
+return 0
