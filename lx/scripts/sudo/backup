@@ -1,0 +1,174 @@
+#!/bin/bash
+
+#C# All $(lx_container_list)
+#C# All $(lx_app_list)
+#C--# --kind=manual --keep=14 --export=off
+#H# Backup an LXC turbinobash app runtime.
+#H# Usage: tb lx sudo/backup <container|All> [app_name] [--kind=manual|auto] [--keep=14] [--export=on]
+
+container="${1:-All}"
+app_name="${2:-}"
+kind="manual"
+keep="14"
+export_container="off"
+
+for arg in "$@"; do
+	case "$arg" in
+		--kind=*) kind="${arg#--kind=}" ;;
+		--keep=*) keep="${arg#--keep=}" ;;
+		--export=*) export_container="${arg#--export=}" ;;
+	esac
+done
+
+[ "$kind" = "manual" ] || [ "$kind" = "auto" ] || stop_err "--kind must be manual or auto"
+[[ "$keep" =~ ^[0-9]+$ ]] || stop_err "--keep must be a number"
+
+date=$(date +'%y-%m-%d-%H%M')
+d_sav1="/var/sav1/$(hostname)"
+d_lx_backup="${d_sav1}/lx"
+mkdir -p "$d_lx_backup/manual" "$d_lx_backup/auto"
+
+function lx_app_for_container
+{
+	local wanted="$1"
+	local c a desc
+
+	lx_ensure_layouts_file
+	while IFS='|' read -r c a desc || [ -n "$c" ]; do
+		[[ "$c" =~ ^#|^$ ]] && continue
+		if [ "$c" = "$wanted" ] && [ -n "$a" ]; then
+			echo "$a"
+			return 0
+		fi
+	done < "$d_lx_layouts"
+
+	echo "$wanted"
+	return 0
+}
+
+function lx_backup_copy_if_exists
+{
+	local src="$1"
+	local dst_root="$2"
+	[ -e "$src" ] || return 0
+	mkdir -p "${dst_root}$(dirname "$src")"
+	cp -a "$src" "${dst_root}${src}"
+	return 0
+}
+
+function lx_backup_git_head
+{
+	local repo="$1"
+	[ -d "$repo/.git" ] || return 0
+	git -C "$repo" -c safe.directory="$repo" rev-parse HEAD 2>/dev/null || true
+	return 0
+}
+
+function lx_backup_one
+{
+	local c="$1"
+	local a="$2"
+	local rootfs app_base dest route_tmp git_head
+
+	[ -n "$c" ] || stop_err "container required"
+	[ -n "$a" ] || a=$(lx_app_for_container "$c")
+
+	rootfs=$(lx_container_rootfs "$c") || stop_err "container rootfs not found: $c"
+	app_base="${rootfs}/apps/${a}"
+	[ -d "$app_base" ] || stop_err "app layout not found: /apps/${a} in $c"
+
+	if [ "$kind" = "auto" ]; then
+		dest="${d_lx_backup}/auto/${date}/${c}/${a}"
+	else
+		dest="${d_lx_backup}/manual/${c}/${a}/${date}"
+	fi
+	mkdir -p "$dest"
+
+	echoc -g2 "############## LXC BACKUP ${c}/${a} -> ${dest}"
+
+	git_head=$(lx_backup_git_head "${app_base}/app")
+
+	cat >"${dest}/MANIFEST.txt" <<EOF
+Backup date: ${date}
+Host: $(hostname)
+Container: ${c}
+App: ${a}
+Rootfs: ${rootfs}
+App layout: /apps/${a}
+Git HEAD: ${git_head:-none}
+
+Included:
+- app-layout.tar.bz2: /apps/${a} excluding nosav/
+- db.sql.bz2: MariaDB database named ${a}, when credentials are available
+- lxc-config.yaml / lxc-config-expanded.yaml / lxc-info.txt: LXC metadata
+- host-routing.tar.bz2: host registry/routing files useful for redeploy
+
+Not included by default:
+- Full container OS image. Use --export=on for a heavy LXC export.
+- Disposable /apps/${a}/nosav.
+EOF
+
+	echoc -g2 "app layout archive"
+	tar cjf "${dest}/app-layout.tar.bz2" --exclude=./nosav -C "$app_base" .
+
+	if lxc exec "$c" -- bash -lc "test -r /apps/${a}/etc/mysql/localhost/passwd && command -v mysqldump >/dev/null"; then
+		echoc -g2 "MariaDB dump"
+		lxc exec "$c" -- bash -lc \
+			"mysqldump -u${a} -p\"\$(cat /apps/${a}/etc/mysql/localhost/passwd)\" --triggers --routines ${a}" \
+			| bzip2 > "${dest}/db.sql.bz2"
+	else
+		echoc -y1 "skip DB dump: missing credentials or mysqldump"
+	fi
+
+	lxc info "$c" > "${dest}/lxc-info.txt" 2>&1 || true
+	lxc config show "$c" > "${dest}/lxc-config.yaml" 2>&1 || true
+	lxc config show "$c" --expanded > "${dest}/lxc-config-expanded.yaml" 2>&1 || true
+	lxc config device show "$c" > "${dest}/lxc-devices.yaml" 2>&1 || true
+
+	route_tmp=$(mktemp -d)
+	lx_backup_copy_if_exists "$d_lx_layouts" "$route_tmp"
+	lx_backup_copy_if_exists "/root/scripts/lxc-layouts.conf" "$route_tmp"
+	lx_backup_copy_if_exists "/etc/cloudflared/config.yml" "$route_tmp"
+	lx_backup_copy_if_exists "/etc/nginx/sites-enabled/lxc-${c}.conf" "$route_tmp"
+	tar cjf "${dest}/host-routing.tar.bz2" -C "$route_tmp" .
+	rm -rf "$route_tmp"
+
+	if [ "$export_container" = "on" ]; then
+		echoc -y1 "full LXC export requested; this can be large"
+		lxc export "$c" "${dest}/${c}.lxc-export.tar.gz"
+	fi
+
+	du -sh "$dest"
+	return 0
+}
+
+function lx_backup_prune_auto
+{
+	[ "$kind" = "auto" ] || return 0
+	[ "$keep" -gt 0 ] || return 0
+	[ -d "${d_lx_backup}/auto" ] || return 0
+
+	local old
+	while IFS= read -r old; do
+		[ -n "$old" ] || continue
+		rm -rf "$old"
+	done < <(ls -1dt "${d_lx_backup}/auto"/* 2>/dev/null | tail -n +"$((keep + 1))")
+
+	return 0
+}
+
+if [ "$container" = "All" ]; then
+	lx_ensure_layouts_file
+	while IFS='|' read -r c a desc || [ -n "$c" ]; do
+		[[ "$c" =~ ^#|^$ ]] && continue
+		[ -n "$c" ] && [ -n "$a" ] || continue
+		lx_backup_one "$c" "$a"
+	done < "$d_lx_layouts"
+else
+	lx_backup_one "$container" "$app_name"
+fi
+
+lx_backup_prune_auto
+
+echoc -g2 "############## Done"
+return 0
