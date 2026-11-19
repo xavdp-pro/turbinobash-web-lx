@@ -63,3 +63,7 @@ Or keep a symlink via `install.sh` (default on this server).
 
 - Host LXC runbook: `/root/scripts/LXC-CLOUDFLARE.md`
 - Cloudflare tunnel deploy: `/root/scripts/deploy-lxc-app.sh`
+
+## Work with Xavier de Poorter
+
+I design and build infrastructure, custom applications and SaaS products. If you’re starting a project or need help with an existing system, email me directly at [xavier@xavdp.pro](mailto:xavier@xavdp.pro). A few lines about what you want to build or improve are enough. [Explore my work](https://xavdp.pro/).
